@@ -1,0 +1,183 @@
+version: "3.9"
+
+networks:
+  poc-bni-net:
+    driver: bridge
+
+volumes:
+  loki-data:
+  grafana-data:
+  prometheus-data:
+
+services:
+  # ── Go Microservices ──────────────────────────────────────────────────────
+  banner-service:
+    build:
+      context: ./banner-service
+      dockerfile: Dockerfile
+    container_name: banner-service
+    ports:
+      - "8081:8081"
+    environment:
+      APP_PORT: "8081"
+      APP_ENV: "production"
+    labels:
+      poc-bni: "true"
+    networks:
+      - poc-bni-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  user-service:
+    build:
+      context: ./user-service
+      dockerfile: Dockerfile
+    container_name: user-service
+    ports:
+      - "8082:8082"
+    environment:
+      APP_PORT: "8082"
+      APP_ENV: "production"
+    labels:
+      poc-bni: "true"
+    networks:
+      - poc-bni-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  outbound-service:
+    build:
+      context: ./outbound-service
+      dockerfile: Dockerfile
+    container_name: outbound-service
+    ports:
+      - "8083:8083"
+    environment:
+      APP_PORT: "8083"
+      APP_ENV: "production"
+    labels:
+      poc-bni: "true"
+    networks:
+      - poc-bni-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8083/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  esign-service:
+    build:
+      context: ./esign-service
+      dockerfile: Dockerfile
+    container_name: esign-service
+    ports:
+      - "8084:8084"
+    environment:
+      APP_PORT: "8084"
+      APP_ENV: "production"
+    labels:
+      poc-bni: "true"
+    networks:
+      - poc-bni-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8084/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  personalize-service:
+    build:
+      context: ./personalize-service
+      dockerfile: Dockerfile
+    container_name: personalize-service
+    ports:
+      - "8085:8085"
+    environment:
+      APP_PORT: "8085"
+      APP_ENV: "production"
+    labels:
+      poc-bni: "true"
+    networks:
+      - poc-bni-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8085/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ── Prometheus ────────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.51.2
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.console.libraries=/etc/prometheus/console_libraries"
+      - "--web.console.templates=/etc/prometheus/consoles"
+    networks:
+      - poc-bni-net
+    restart: unless-stopped
+
+  # ── Loki ──────────────────────────────────────────────────────────────────
+  loki:
+    image: grafana/loki:2.9.6
+    container_name: loki
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./loki/loki.yml:/etc/loki/local-config.yaml:ro
+      - loki-data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - poc-bni-net
+    restart: unless-stopped
+
+  # ── Promtail ──────────────────────────────────────────────────────────────
+  promtail:
+    image: grafana/promtail:3.1.0
+    container_name: promtail
+    volumes:
+      - ./promtail/promtail.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    networks:
+      - poc-bni-net
+    restart: unless-stopped
+
+  # ── Grafana ───────────────────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
+    networks:
+      - poc-bni-net
+    restart: unless-stopped

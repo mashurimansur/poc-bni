@@ -1,0 +1,29 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "banner-service"
+    static_configs:
+      - targets: ["banner-service:8081"]
+    metrics_path: /metrics
+
+  - job_name: "user-service"
+    static_configs:
+      - targets: ["user-service:8082"]
+    metrics_path: /metrics
+
+  - job_name: "outbound-service"
+    static_configs:
+      - targets: ["outbound-service:8083"]
+    metrics_path: /metrics
+    
+  - job_name: "esign-service"
+    static_configs:
+      - targets: ["esign-service:8084"]
+    metrics_path: /metrics
+
+  - job_name: "personalize-service"
+    static_configs:
+      - targets: ["personalize-service:8085"]
+    metrics_path: /metrics

@@ -1,0 +1,197 @@
+# Go Microservices with Grafana Logging
+
+Create 4 independent Go microservices in `/Users/dika.dandika/dev/lab/go/poc-bni`, each exposing one REST API endpoint and producing structured logs visible on a Grafana dashboard. The full observability stack (Prometheus + Loki + Grafana) runs via Docker Compose.
+
+## Architecture Overview
+
+```
+poc-bni/
+├── banner-service/       # Port 8081
+├── user-service/         # Port 8082
+├── outbound-service/     # Port 8083
+├── esign-service/        # Port 8084
+├── grafana/
+│   └── provisioning/
+│       ├── datasources/  # Prometheus + Loki configs
+│       └── dashboards/   # Pre-built dashboard JSON
+├── prometheus/
+│   └── prometheus.yml    # Scrape configs for all 4 services
+└── docker-compose.yml    # Full stack: services + Prometheus + Loki + Grafana
+```
+
+## Observability Strategy
+
+Each service uses **two** observability pillars:
+
+| Pillar | Tool | Purpose |
+|--------|------|---------|
+| **Metrics** | Prometheus | HTTP request counts, durations → Grafana panels |
+| **Logs** | Loki + Promtail | Structured JSON logs → Grafana Explore / log panels |
+
+Each service:
+- Exposes `/metrics` (Prometheus format) via `prometheus/client_golang`
+- Writes structured JSON logs via `go.uber.org/zap`
+- Stdout logs are scraped by Promtail → pushed to Loki
+
+### JSON Log Format (per request)
+
+Every inbound request produces a single structured JSON log line with these fields:
+
+| Field | Type | Example |
+|---|---|---|
+| `timestamp` | ISO-8601 | `"2026-03-03T15:54:06+07:00"` |
+| `level` | string | `"info"` / `"error"` |
+| `service` | string | `"banner-service"` |
+| `request_id` | UUID v4 | `"f47ac10b-58cc..."` |
+| `method` | string | `"GET"` |
+| `path` | string | `"/api/banner"` |
+| `client_ip` | string | `"192.168.1.10"` (respects `X-Forwarded-For`) |
+| `user_agent` | string | `"curl/7.88.1"` |
+| `request_body` | object/string | body payload (max 10 KB, truncated otherwise) |
+| `status_code` | int | `200` |
+| `response_body` | object/string | response payload (max 10 KB) |
+| `latency_ms` | float | `12.43` |
+| `error` | string | only present when `level=error` |
+
+Example output:
+```json
+{
+  "timestamp": "2026-03-03T15:54:06+07:00",
+  "level": "info",
+  "service": "banner-service",
+  "request_id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+  "method": "GET",
+  "path": "/api/banner",
+  "client_ip": "192.168.1.10",
+  "user_agent": "curl/7.88.1",
+  "request_body": null,
+  "status_code": 200,
+  "response_body": {"banner_id": 1, "title": "Welcome"},
+  "latency_ms": 4.21
+}
+```
+
+Implementation: a **response-capturing middleware** (`internal/middleware/logger.go`) that:
+1. Generates `request_id` (UUID)
+2. Reads & buffers `request_body` (guards against large bodies)
+3. Wraps `http.ResponseWriter` to capture `status_code` and `response_body`
+4. On completion → emits one zap JSON log line with all fields above
+
+---
+
+## Proposed Changes
+
+### banner-service
+
+#### [NEW] banner-service/go.mod
+- Module: `github.com/poc-bni/banner-service`
+- Go 1.21, dependencies: `net/http`, `go.uber.org/zap`, `prometheus/client_golang`
+
+#### [NEW] banner-service/main.go
+- Starts HTTP server on `:8081`
+- Routes: `GET /api/banner` → returns a banner JSON response
+- Routes: `GET /metrics` → Prometheus metrics
+
+#### [NEW] banner-service/internal/handler/banner_handler.go
+- Handler for `GET /api/banner`
+- Logs request with zap (request_id, method, path, status, latency)
+- Increments Prometheus counter & records duration histogram
+
+#### [NEW] banner-service/internal/middleware/logging.go
+- HTTP middleware that injects a `request_id`, times the request, and logs completion
+
+#### [NEW] banner-service/config/config.go
+- Reads env vars: `APP_PORT`, `APP_ENV`
+
+#### [NEW] banner-service/Dockerfile
+- Multi-stage build (Go 1.21 → alpine runtime)
+
+---
+
+### esign-service
+
+#### [NEW] esign-service/go.mod
+- Module: `github.com/poc-bni/esign-service`, port `:8084`
+
+#### [NEW] esign-service/main.go + internal/handler/esign_handler.go
+- Routes: `POST /api/esign` → processes digital signature request, returns signed document status
+- Same structured logging + Prometheus metrics pattern
+
+#### [NEW] esign-service/Dockerfile
+
+---
+
+### user-service
+
+#### [NEW] user-service/go.mod
+- Module: `github.com/poc-bni/user-service`, port `:8082`
+
+#### [NEW] user-service/main.go + internal/handler/user_handler.go
+- Routes: `GET /api/user` → returns a user JSON response
+- Same structured logging + Prometheus metrics pattern
+
+#### [NEW] user-service/Dockerfile
+
+---
+
+### outbound-service
+
+#### [NEW] outbound-service/go.mod
+- Module: `github.com/poc-bni/outbound-service`, port `:8083`
+
+#### [NEW] outbound-service/main.go + internal/handler/outbound_handler.go
+- Routes: `POST /api/outbound` → simulates an outbound call, returns status JSON
+- Same structured logging + Prometheus metrics pattern
+
+#### [NEW] outbound-service/Dockerfile
+
+---
+
+### Observability Stack
+
+#### [NEW] docker-compose.yml
+Services:
+- `banner-service`, `user-service`, `outbound-service`, `esign-service` (built from Dockerfiles)
+- `prometheus` — scrapes `/metrics` from all 4 services
+- `loki` — log aggregation backend
+- `promtail` — scrapes stdout logs from Docker containers, ships to Loki
+- `grafana` — pre-provisioned with Prometheus + Loki datasources + dashboard
+
+#### [NEW] prometheus/prometheus.yml
+Scrape jobs for `banner-service:8081`, `user-service:8082`, `outbound-service:8083`, `esign-service:8084`
+
+#### [NEW] grafana/provisioning/datasources/datasources.yml
+Configures Prometheus (`http://prometheus:9090`) and Loki (`http://loki:3100`)
+
+#### [NEW] grafana/provisioning/dashboards/
+- `dashboard.yml` — dashboard provider config
+- `services_dashboard.json` — pre-built dashboard with:
+  - Request rate panel (Prometheus)
+  - P99 latency panel (Prometheus)
+  - Log stream panel (Loki)
+
+---
+
+## Verification Plan
+
+### Automated (Docker Compose)
+```bash
+cd /Users/dika.dandika/dev/lab/go/poc-bni
+
+# Start full stack
+docker compose up --build -d
+
+# Wait for services to be healthy, then hit each API
+curl http://localhost:8081/api/banner   # banner-service
+curl http://localhost:8082/api/user     # user-service
+curl -X POST http://localhost:8083/api/outbound  # outbound-service
+curl -X POST http://localhost:8084/api/audit/esign/submit  # esign-service
+
+# Verify Prometheus metrics are being scraped
+curl http://localhost:8081/metrics | grep http_requests_total
+```
+
+### Manual Grafana Verification
+1. Open Grafana at `http://localhost:3000` (admin/admin)
+2. Go to **Explore → Loki** → select `{container=~".*service.*"}` → you should see JSON logs from all 4 services
+3. Open the **Services Dashboard** → verify Request Rate and Latency panels show data
